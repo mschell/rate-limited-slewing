@@ -41,6 +41,9 @@ cmake -S realtime_client -B build/realtime_client
 cmake --build build/realtime_client
 ctest --test-dir build/realtime_client --output-on-failure
 ./build/realtime_client/trajectory_client_demo
+./build/realtime_client/trajectory_client_benchmark
 ```
+
+The benchmark times only per-query sampling, using the same pre-generated nanosecond timestamps for both paths. The floating reference includes conversion of each result back to Q16 integers so outputs can be compared on the same basis. It reports maximum output error and nanoseconds per sample. Pass a repetition count to adjust runtime, for example `trajectory_client_benchmark 10000`. Run it on the target AArch64 hardware for a performance conclusion; QEMU timings are not representative.
 
 The prototype JSON under `prototype/` is for inspection and Python experimentation. Its decimal values must be quantized by the producer before creating this integer wire profile; JSON parsing and any unit conversion belong outside the real-time sampling path.

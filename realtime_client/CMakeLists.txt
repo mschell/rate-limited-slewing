@@ -11,6 +11,9 @@ target_include_directories(trajectory_client INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 add_executable(trajectory_client_demo src/main.cpp)
 target_link_libraries(trajectory_client_demo PRIVATE trajectory_client)
 
+add_executable(trajectory_client_benchmark bench/benchmark.cpp)
+target_link_libraries(trajectory_client_benchmark PRIVATE trajectory_client)
+
 enable_testing()
 add_executable(trajectory_client_tests tests/trajectory_client_tests.cpp)
 target_link_libraries(trajectory_client_tests PRIVATE trajectory_client)
