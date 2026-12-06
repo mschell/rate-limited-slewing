@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/../build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "stack-usage",
+      "displayName": "Release with stack-usage reports",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/../build/stack-usage",
+      "cacheVariables": {
+        "TRAJECTORY_CLIENT_STACK_USAGE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "stack-usage",
+      "configurePreset": "stack-usage"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "stack-usage",
+      "configurePreset": "stack-usage",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

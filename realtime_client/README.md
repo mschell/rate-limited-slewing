@@ -34,15 +34,28 @@ t2 = 10000000000 ns
 T = 11000000000 ns
 ```
 
-Build and run the integer-only tests with CMake and a GCC- or Clang-compatible compiler:
+With CMake 3.20 or newer, run the Release preset commands from `realtime_client`:
 
 ```sh
-cmake -S realtime_client -B build/realtime_client
-cmake --build build/realtime_client
-ctest --test-dir build/realtime_client --output-on-failure
-./build/realtime_client/trajectory_client_demo
-./build/realtime_client/trajectory_client_benchmark
+cd realtime_client
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
 ```
+
+Run the demo or benchmark from `../build/release`. To build with compiler
+stack-usage reports enabled, use the matching preset:
+
+```sh
+cmake --preset stack-usage
+cmake --build --preset stack-usage
+ctest --preset stack-usage
+```
+
+GCC and Clang write `.su` reports beside the compiled object files under
+`../build/stack-usage`. Reports reflect compiler inlining, so an inlined function
+may not have its own entry. The project itself still supports the existing
+manual CMake workflow and CMake 3.16 or newer.
 
 The benchmark times only per-query sampling, using the same pre-generated nanosecond timestamps for both paths. The floating reference includes conversion of each result back to Q16 integers so outputs can be compared on the same basis. It reports maximum output error and nanoseconds per sample. Pass a repetition count to adjust runtime, for example `trajectory_client_benchmark 10000`. Run it on the target AArch64 hardware for a performance conclusion; QEMU timings are not representative.
 
