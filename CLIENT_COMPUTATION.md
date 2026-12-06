@@ -1,4 +1,4 @@
-# Client Computation for Trajectory Profiles
+# Trajectory Profile Calculations
 
 ## Profile Payload
 
@@ -18,40 +18,88 @@
 
 The target is stable by contract, so final velocity and acceleration are both zero and need no fields. The payload size does not depend on move distance or sample rate.
 
-In Python, decode once and query the result:
+## Producer: Plan the Motion
 
-```python
-profile = TrajectoryProfile.from_bytes(payload)
-state = profile.sample_at(time_seconds)
-```
+Let the start state be $(x_0,v_0)$, target position $x_1$, speed limit $V$, and acceleration limit $A$. The target is stable, so $v(T)=0$ and $a(T)=0$.
 
-A native client can read the same fields directly as a packed structure using the listed offsets. The byte order is little-endian. Do not decode the nine values again for every sample.
+The producer checks each travel direction $d\in\{-1,+1\}$. Express distance and initial speed in that direction:
 
-## Work Performed
+$$
+s=d(x_1-x_0),\qquad u=dv_0.
+$$
 
-Without switch times, a client starting from endpoints and limits must determine the motion direction and profile shape. The trapezoid calculation evaluates candidate peak speeds, including a square root, checks whether the velocity limit is reached, and derives acceleration, cruise, and braking durations. The generator does this once; the client receives those results as `a`, `t1`, `t2`, and `T`.
+For a candidate peak speed $w$, the distance under acceleration from $u$ to $w$, followed by braking from $w$ to zero, is
 
-For each requested time, the client clamps time to $[0,T]$, chooses a phase, then evaluates its constant-acceleration equation. There are at most three phase comparisons. The following counts are approximate scalar arithmetic operations from the current `sample_at()` formulas, counting a square as one multiplication and excluding comparisons, validation, and object construction:
+$$
+s_{\text{ramp}}=\frac{w^2-u^2}{2A}+\frac{w^2}{2A}
+=\frac{w^2-u^2/2}{A}.
+$$
 
-| Phase | Multiplications | Additions/subtractions | Work |
-| --- | ---: | ---: | --- |
-| Acceleration | about 5 | about 3 | Evaluate $x_0 + v_0t + \frac{1}{2}at^2$ and $v_0 + at$ |
-| Cruise | about 6 | about 5 | Recompute the acceleration-end position and peak velocity, then advance at constant velocity |
-| Braking | about 11 | about 9 | Recompute phase-boundary state, then apply constant deceleration |
+If the move does not reach the speed limit, set $s=s_{\text{ramp}}$ and solve:
 
-These are source-level operation estimates, not measured CPU-cycle timings; a compiler may fuse or rearrange arithmetic. The client does no trajectory search, square root, or division when sampling a valid profile.
+$$
+w=\sqrt{As+\frac{u^2}{2}}.
+$$
 
-## Repeated Queries
+This triangular profile is feasible when $w\ge\max(0,u)$ and $w\le V$. Otherwise, cap the peak at $V$ and use a cruise phase:
 
-The wire profile stays at 72 bytes by not storing positions and velocities at each switch. A client making many queries can derive and cache three boundary values once after decoding:
+$$
+s_{\text{cruise}}=s-\frac{V^2-u^2/2}{A},\qquad
+t_{\text{cruise}}=\frac{s_{\text{cruise}}}{V}.
+$$
 
-```text
-x_accel = x0 + v0*t1 + 0.5*a*t1*t1
-v_peak  = v0 + a*t1
-x_cruise = x_accel + v_peak*(t2 - t1)
-```
+Reject a direction if its candidate is infeasible or has negative cruise distance. For each feasible direction, compute the switch times and keep the candidate with the shortest duration. With signed acceleration $a=dA$ and $w$ equal to the selected peak speed:
 
-With these cached locally, each cruise query needs roughly one multiplication and two additions/subtractions; each braking query needs roughly five multiplications and four additions/subtractions. This trades 24 bytes of client-local cache for less repeated arithmetic, without changing the transmitted profile size. The acceleration-phase formula is already direct and needs no cached boundary values.
+$$
+t_1=\frac{w-u}{A},\qquad
+t_2=t_1+t_{\text{cruise}},\qquad
+T=t_2+\frac{w}{A}.
+$$
+
+The producer stores $(x_0,v_0,x_1,V,A,a,t_1,t_2,T)$. This is the only side that needs to search directions, take a square root, or derive switching times. It solves once per trajectory, not once per sample.
+
+## Consumer: Evaluate a Requested Time
+
+The consumer decodes the profile once, clamps the requested time to $[0,T]$, and selects a phase using $t_1$ and $t_2$. It does not repeat the producer's direction or peak-speed calculation.
+
+For acceleration, $0\le t<t_1$:
+
+$$
+x(t)=x_0+v_0t+\frac{1}{2}at^2,\qquad
+v(t)=v_0+at,\qquad
+\alpha(t)=a.
+$$
+
+For cruise, $t_1\le t<t_2$, first define the state at the end of acceleration:
+
+$$
+x_1'=x_0+v_0t_1+\frac{1}{2}at_1^2,\qquad
+v_p=v_0+at_1=dw.
+$$
+
+Here $v_p$ is the signed peak velocity in world coordinates; $w$ is the positive peak speed measured along the selected direction. Then:
+
+$$
+x(t)=x_1'+v_p(t-t_1),\qquad
+v(t)=v_p,\qquad
+\alpha(t)=0.
+$$
+
+For braking, $t_2\le t<T$, define $x_2'=x_1'+v_p(t_2-t_1)$ and $\tau=t-t_2$:
+
+$$
+x(t)=x_2'+v_p\tau-\frac{1}{2}a\tau^2,\qquad
+v(t)=v_p-a\tau,\qquad
+\alpha(t)=-a.
+$$
+
+For $t\ge T$, return the exact stable endpoint $(x_1,0,0)$. Thus each query requires only a few phase comparisons and the equation for that phase. No iteration, integration, or square root is needed on the consumer.
+
+The consumer may cache $x_1'$, $w$, and $x_2'$ after decoding if it will evaluate many times. That adds three local doubles but does not change the 72-byte profile. Without that cache, it recomputes the small boundary expressions shown above for each query.
+
+## Prototype Serialization
+
+The repository's JSON file is a readable prototype handoff. JSON is larger than 72 bytes; the nine-double binary representation is the compact form. The Python producer and consumer are reference implementations of the calculations above, not requirements for the eventual client.
 
 ## Memory Tradeoff
 

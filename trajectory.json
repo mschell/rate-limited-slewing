@@ -1,0 +1,15 @@
+{
+  "format": "rate-limited-slewing-profile",
+  "version": 1,
+  "profile": {
+    "start_position": 0.0,
+    "start_velocity": 0.6,
+    "target_position": 3.0,
+    "max_velocity": 1.5,
+    "max_acceleration": 0.8,
+    "signed_acceleration": 0.8,
+    "acceleration_end_time": 1.125,
+    "cruise_end_time": 1.4000000000000004,
+    "duration": 3.2750000000000004
+  }
+}

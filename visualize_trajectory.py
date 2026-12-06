@@ -45,6 +45,15 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--max-velocity", type=float)
     parser.add_argument("--max-acceleration", type=float)
     parser.add_argument("--time-step", type=float, default=0.02)
+    profile_mode = parser.add_mutually_exclusive_group()
+    profile_mode.add_argument(
+        "--save-profile", type=Path,
+        help="producer mode: write the generated profile as JSON",
+    )
+    profile_mode.add_argument(
+        "--load-profile", type=Path,
+        help="consumer mode: load a JSON profile instead of generating one",
+    )
     parser.add_argument("--output", type=Path, help="save the plot to this image path")
     parser.add_argument("--no-show", action="store_true", help="save/print without opening a window")
     return parser.parse_args()
@@ -88,39 +97,48 @@ def _sample_for_plot(profile: TrajectoryProfile, time_step: float) -> list[Traje
 
 def main() -> None:
     args = _arguments()
-    parameters = SCENARIOS[args.scenario].copy()
-    for argument, parameter in (
-        ("start", "start"),
-        ("target", "target"),
-        ("start_velocity", "start_velocity"),
-        ("max_velocity", "max_velocity"),
-        ("max_acceleration", "max_acceleration"),
-    ):
-        value = getattr(args, argument)
-        if value is not None:
-            parameters[parameter] = value
-
     try:
-        profile = generate_trajectory(
-            start_position=parameters["start"],
-            target_position=parameters["target"],
-            start_velocity=parameters["start_velocity"],
-            max_velocity=parameters["max_velocity"],
-            max_acceleration=parameters["max_acceleration"],
-        )
+        if args.load_profile:
+            profile = TrajectoryProfile.from_json(
+                args.load_profile.read_text(encoding="utf-8")
+            )
+            scenario = args.load_profile.stem
+        else:
+            parameters = SCENARIOS[args.scenario].copy()
+            for argument, parameter in (
+                ("start", "start"),
+                ("target", "target"),
+                ("start_velocity", "start_velocity"),
+                ("max_velocity", "max_velocity"),
+                ("max_acceleration", "max_acceleration"),
+            ):
+                value = getattr(args, argument)
+                if value is not None:
+                    parameters[parameter] = value
+            profile = generate_trajectory(
+                start_position=parameters["start"],
+                target_position=parameters["target"],
+                start_velocity=parameters["start_velocity"],
+                max_velocity=parameters["max_velocity"],
+                max_acceleration=parameters["max_acceleration"],
+            )
+            scenario = args.scenario
+            if args.save_profile:
+                args.save_profile.write_text(profile.to_json(), encoding="utf-8")
+                print(f"Profile saved to {args.save_profile}")
         points = _sample_for_plot(profile, args.time_step)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         raise SystemExit(f"Invalid scenario: {error}") from error
 
     peak_velocity = max(abs(point.velocity) for point in points)
     peak_acceleration = max(abs(point.acceleration) for point in points)
-    print(f"Scenario: {args.scenario}")
+    print(f"Scenario: {scenario}")
     print(f"Duration: {profile.duration:.3f} s")
-    print(f"Peak velocity: {peak_velocity:.3f} / {parameters['max_velocity']:.3f}")
-    print(f"Peak acceleration: {peak_acceleration:.3f} / {parameters['max_acceleration']:.3f}")
+    print(f"Peak velocity: {peak_velocity:.3f} / {profile.max_velocity:.3f}")
+    print(f"Peak acceleration: {peak_acceleration:.3f} / {profile.max_acceleration:.3f}")
     print(f"Final position: {points[-1].position:.3f}")
 
-    _plot(points, args.scenario, parameters["max_velocity"], parameters["max_acceleration"])
+    _plot(points, scenario, profile.max_velocity, profile.max_acceleration)
     if args.output:
         plt.savefig(args.output, dpi=150)
         print(f"Plot saved to {args.output}")

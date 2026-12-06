@@ -93,6 +93,15 @@ class GenerateTrajectoryTests(unittest.TestCase):
             ),
         )
 
+    def test_json_round_trip_and_rejects_unknown_version(self) -> None:
+        profile = generate_trajectory(1.0, 2.0, 1.0, 0.8)
+
+        self.assertEqual(TrajectoryProfile.from_json(profile.to_json()), profile)
+        with self.assertRaisesRegex(ValueError, "format or version"):
+            TrajectoryProfile.from_json(
+                '{"format":"rate-limited-slewing-profile","version":99,"profile":{}}'
+            )
+
     def test_sample_at_switches_and_clamps_to_stable_endpoint(self) -> None:
         profile = generate_trajectory(2.0, 2.0, 1.0, 0.8)
 

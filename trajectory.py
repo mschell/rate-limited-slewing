@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import asdict
+import json
 import math
 import struct
 
 
 _PROFILE_STRUCT = struct.Struct("<9d")
+_JSON_FORMAT = "rate-limited-slewing-profile"
+_JSON_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +24,11 @@ class TrajectoryPoint:
 
 @dataclass(frozen=True, slots=True)
 class TrajectoryProfile:
-    """Fixed-size profile: ``x0, v0, x1, vmax, amax, a, t1, t2, tend``."""
+    """Fixed-size profile shared between producer and consumer.
+
+    Field order is ``x0, v0, x1, vmax, amax, a, t1, t2, tend``. The producer
+    creates and serializes profiles; the consumer deserializes and samples them.
+    """
 
     start_position: float
     start_velocity: float
@@ -48,7 +56,7 @@ class TrajectoryProfile:
             raise ValueError("profile switching times must be ordered")
 
     def to_bytes(self) -> bytes:
-        """Serialize to exactly 72 bytes: nine little-endian float64 values."""
+        """Producer API: serialize to 72 bytes of little-endian float64 values."""
         return _PROFILE_STRUCT.pack(
             self.start_position,
             self.start_velocity,
@@ -61,14 +69,43 @@ class TrajectoryProfile:
             self.duration,
         )
 
+    def to_json(self) -> str:
+        """Producer API: serialize a readable profile for consumer handoff."""
+        document = {
+            "format": _JSON_FORMAT,
+            "version": _JSON_VERSION,
+            "profile": asdict(self),
+        }
+        return json.dumps(document, indent=2) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> TrajectoryProfile:
+        """Consumer API: load a JSON profile produced by :meth:`to_json`."""
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise ValueError("invalid trajectory JSON") from error
+        if not isinstance(document, dict):
+            raise ValueError("trajectory JSON must be an object")
+        if document.get("format") != _JSON_FORMAT or document.get("version") != _JSON_VERSION:
+            raise ValueError("unsupported trajectory profile format or version")
+        profile = document.get("profile")
+        if not isinstance(profile, dict):
+            raise ValueError("trajectory JSON is missing its profile object")
+        try:
+            return cls(**profile)
+        except (TypeError, ValueError) as error:
+            raise ValueError("invalid trajectory profile fields") from error
+
     @classmethod
     def from_bytes(cls, data: bytes | bytearray | memoryview) -> TrajectoryProfile:
+        """Consumer API: decode a compact profile produced by :meth:`to_bytes`."""
         if len(data) != _PROFILE_STRUCT.size:
             raise ValueError("a trajectory profile must be exactly 72 bytes")
         return cls(*_PROFILE_STRUCT.unpack(data))
 
     def sample_at(self, time: float) -> TrajectoryPoint:
-        """Evaluate position, velocity, and acceleration at one time."""
+        """Consumer API: evaluate position, velocity, and acceleration at one time."""
         if not math.isfinite(time):
             raise ValueError("time must be finite")
         time = min(max(time, 0.0), self.duration)
@@ -155,11 +192,12 @@ def generate_trajectory(
     max_acceleration: float,
     start_velocity: float = 0.0,
 ) -> TrajectoryProfile:
-    """Build a fixed-size trapezoidal-velocity profile.
+    """Producer API: build a fixed-size trapezoidal-velocity profile.
 
     The returned wire payload is 72 bytes. Initial acceleration is zero and the
-    terminal velocity and acceleration are zero. Samples can be evaluated with
-    :meth:`TrajectoryProfile.sample_at` without storing a point array.
+    terminal velocity and acceleration are zero. Serialize with
+    :meth:`TrajectoryProfile.to_json` or :meth:`TrajectoryProfile.to_bytes`;
+    consumers evaluate states with :meth:`TrajectoryProfile.sample_at`.
     """
     values = (start_position, target_position, max_velocity, max_acceleration, start_velocity)
     if not all(math.isfinite(value) for value in values):
