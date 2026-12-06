@@ -4,14 +4,111 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import struct
 
 
-@dataclass(frozen=True)
+_PROFILE_STRUCT = struct.Struct("<9d")
+
+
+@dataclass(frozen=True, slots=True)
 class TrajectoryPoint:
     time: float
     position: float
     velocity: float
     acceleration: float
+
+
+@dataclass(frozen=True, slots=True)
+class TrajectoryProfile:
+    """Fixed-size profile: ``x0, v0, x1, vmax, amax, a, t1, t2, tend``."""
+
+    start_position: float
+    start_velocity: float
+    target_position: float
+    max_velocity: float
+    max_acceleration: float
+    signed_acceleration: float
+    acceleration_end_time: float
+    cruise_end_time: float
+    duration: float
+
+    def __post_init__(self) -> None:
+        values = (
+            self.start_position, self.start_velocity, self.target_position,
+            self.max_velocity, self.max_acceleration, self.signed_acceleration,
+            self.acceleration_end_time, self.cruise_end_time, self.duration,
+        )
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("profile values must be finite")
+        if self.max_velocity <= 0.0 or self.max_acceleration <= 0.0:
+            raise ValueError("limits must be positive")
+        if abs(self.start_velocity) > self.max_velocity:
+            raise ValueError("start_velocity exceeds max_velocity")
+        if not (0.0 <= self.acceleration_end_time <= self.cruise_end_time <= self.duration):
+            raise ValueError("profile switching times must be ordered")
+
+    def to_bytes(self) -> bytes:
+        """Serialize to exactly 72 bytes: nine little-endian float64 values."""
+        return _PROFILE_STRUCT.pack(
+            self.start_position,
+            self.start_velocity,
+            self.target_position,
+            self.max_velocity,
+            self.max_acceleration,
+            self.signed_acceleration,
+            self.acceleration_end_time,
+            self.cruise_end_time,
+            self.duration,
+        )
+
+    @classmethod
+    def from_bytes(cls, data: bytes | bytearray | memoryview) -> TrajectoryProfile:
+        if len(data) != _PROFILE_STRUCT.size:
+            raise ValueError("a trajectory profile must be exactly 72 bytes")
+        return cls(*_PROFILE_STRUCT.unpack(data))
+
+    def sample_at(self, time: float) -> TrajectoryPoint:
+        """Evaluate position, velocity, and acceleration at one time."""
+        if not math.isfinite(time):
+            raise ValueError("time must be finite")
+        time = min(max(time, 0.0), self.duration)
+
+        if time < self.acceleration_end_time:
+            position = (
+                self.start_position + self.start_velocity * time
+                + 0.5 * self.signed_acceleration * time**2
+            )
+            velocity = self.start_velocity + self.signed_acceleration * time
+            return TrajectoryPoint(time, position, velocity, self.signed_acceleration)
+
+        acceleration_position = (
+            self.start_position
+            + self.start_velocity * self.acceleration_end_time
+            + 0.5 * self.signed_acceleration * self.acceleration_end_time**2
+        )
+        peak_velocity = (
+            self.start_velocity
+            + self.signed_acceleration * self.acceleration_end_time
+        )
+        if time < self.cruise_end_time:
+            cruise_time = time - self.acceleration_end_time
+            position = acceleration_position + peak_velocity * cruise_time
+            return TrajectoryPoint(time, position, peak_velocity, 0.0)
+
+        cruise_position = (
+            acceleration_position
+            + peak_velocity * (self.cruise_end_time - self.acceleration_end_time)
+        )
+        if time < self.duration:
+            braking_time = time - self.cruise_end_time
+            position = (
+                cruise_position + peak_velocity * braking_time
+                - 0.5 * self.signed_acceleration * braking_time**2
+            )
+            velocity = peak_velocity - self.signed_acceleration * braking_time
+            return TrajectoryPoint(time, position, velocity, -self.signed_acceleration)
+
+        return TrajectoryPoint(time, self.target_position, 0.0, 0.0)
 
 
 def _profile_candidate(
@@ -20,7 +117,7 @@ def _profile_candidate(
     start_velocity: float,
     max_velocity: float,
     max_acceleration: float,
-) -> tuple[float, list[tuple[float, float]]] | None:
+) -> tuple[float, int, float, float] | None:
     directed_velocity = direction * start_velocity
     directed_distance = direction * distance
     minimum_peak = max(0.0, directed_velocity)
@@ -46,17 +143,9 @@ def _profile_candidate(
 
     accelerate_time = (peak - directed_velocity) / max_acceleration
     decelerate_time = peak / max_acceleration
-    phases = [
-        (accelerate_time, direction * max_acceleration),
-        (cruise_time, 0.0),
-        (decelerate_time, -direction * max_acceleration),
-    ]
-    phases = [
-        (duration, acceleration)
-        for duration, acceleration in phases
-        if duration > 1e-12
-    ]
-    return sum(duration for duration, _ in phases), phases
+    cruise_end_time = accelerate_time + cruise_time
+    duration = cruise_end_time + decelerate_time
+    return duration, direction, accelerate_time, cruise_end_time
 
 
 def generate_trajectory(
@@ -64,25 +153,26 @@ def generate_trajectory(
     target_position: float,
     max_velocity: float,
     max_acceleration: float,
-    time_step: float,
     start_velocity: float = 0.0,
-) -> list[TrajectoryPoint]:
-    """Return samples from a trapezoidal-velocity trajectory.
+) -> TrajectoryProfile:
+    """Build a fixed-size trapezoidal-velocity profile.
 
-    Acceleration is constant at ``-max_acceleration``, zero, or
-    ``+max_acceleration`` within each phase. Initial velocity must be within its
-    limit; the trajectory ends at the target with zero velocity and acceleration.
+    The returned wire payload is 72 bytes. Initial acceleration is zero and the
+    terminal velocity and acceleration are zero. Samples can be evaluated with
+    :meth:`TrajectoryProfile.sample_at` without storing a point array.
     """
-    values = (start_position, target_position, max_velocity, max_acceleration,
-              time_step, start_velocity)
+    values = (start_position, target_position, max_velocity, max_acceleration, start_velocity)
     if not all(math.isfinite(value) for value in values):
         raise ValueError("trajectory inputs must be finite")
-    if max_velocity <= 0.0 or max_acceleration <= 0.0 or time_step <= 0.0:
-        raise ValueError("limits and time_step must be positive")
+    if max_velocity <= 0.0 or max_acceleration <= 0.0:
+        raise ValueError("limits must be positive")
     if abs(start_velocity) > max_velocity:
         raise ValueError("start_velocity exceeds max_velocity")
     if start_position == target_position and start_velocity == 0.0:
-        return [TrajectoryPoint(0.0, target_position, 0.0, 0.0)]
+        return TrajectoryProfile(
+            start_position, 0.0, target_position, max_velocity, max_acceleration,
+            0.0, 0.0, 0.0, 0.0,
+        )
 
     distance = target_position - start_position
     candidates = [
@@ -94,36 +184,17 @@ def generate_trajectory(
     ]
     if not candidates:
         raise ValueError("could not find a trajectory within the given limits")
-    duration, phases = min(candidates, key=lambda candidate: candidate[0])
-
-    sample_times = {
-        index * time_step for index in range(math.ceil(duration / time_step))
-    }
-    sample_times.add(duration)
-    phase_ends: list[float] = []
-    phase_end = 0.0
-    for phase_duration, _ in phases:
-        phase_end += phase_duration
-        phase_ends.append(phase_end)
-        sample_times.add(phase_end)
-
-    points: list[TrajectoryPoint] = []
-    for time in sorted(sample_times):
-        if time >= duration:
-            points.append(TrajectoryPoint(duration, target_position, 0.0, 0.0))
-            continue
-
-        position = start_position
-        velocity = start_velocity
-        elapsed = 0.0
-        acceleration = 0.0
-        for (phase_duration, phase_acceleration), phase_end in zip(phases, phase_ends):
-            active_time = min(max(time - elapsed, 0.0), phase_duration)
-            position += velocity * active_time + 0.5 * phase_acceleration * active_time**2
-            velocity += phase_acceleration * active_time
-            if time < phase_end:
-                acceleration = phase_acceleration
-                break
-            elapsed = phase_end
-        points.append(TrajectoryPoint(time, position, velocity, acceleration))
-    return points
+    duration, direction, acceleration_end_time, cruise_end_time = min(
+        candidates, key=lambda candidate: candidate[0]
+    )
+    return TrajectoryProfile(
+        start_position,
+        start_velocity,
+        target_position,
+        max_velocity,
+        max_acceleration,
+        direction * max_acceleration,
+        acceleration_end_time,
+        cruise_end_time,
+        duration,
+    )

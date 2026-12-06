@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from trajectory import TrajectoryPoint, generate_trajectory
+from trajectory import TrajectoryPoint, TrajectoryProfile, generate_trajectory
 
 
 SCENARIOS: dict[str, dict[str, float]] = {
@@ -48,7 +50,7 @@ def _arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _plot(points: list[TrajectoryPoint], scenario: str,
+def _plot(points: Sequence[TrajectoryPoint], scenario: str,
           max_velocity: float, max_acceleration: float) -> None:
     times = [point.time for point in points]
     series = [
@@ -72,6 +74,18 @@ def _plot(points: list[TrajectoryPoint], scenario: str,
     figure.tight_layout()
 
 
+def _sample_for_plot(profile: TrajectoryProfile, time_step: float) -> list[TrajectoryPoint]:
+    if not math.isfinite(time_step) or time_step <= 0.0:
+        raise ValueError("time_step must be positive and finite")
+    sample_count = math.ceil(profile.duration / time_step)
+    times = {
+        min(index * time_step, profile.duration)
+        for index in range(sample_count + 1)
+    }
+    times.update((0.0, profile.acceleration_end_time, profile.cruise_end_time))
+    return [profile.sample_at(time) for time in sorted(times)]
+
+
 def main() -> None:
     args = _arguments()
     parameters = SCENARIOS[args.scenario].copy()
@@ -87,21 +101,21 @@ def main() -> None:
             parameters[parameter] = value
 
     try:
-        points = generate_trajectory(
+        profile = generate_trajectory(
             start_position=parameters["start"],
             target_position=parameters["target"],
             start_velocity=parameters["start_velocity"],
             max_velocity=parameters["max_velocity"],
             max_acceleration=parameters["max_acceleration"],
-            time_step=args.time_step,
         )
+        points = _sample_for_plot(profile, args.time_step)
     except ValueError as error:
         raise SystemExit(f"Invalid scenario: {error}") from error
 
     peak_velocity = max(abs(point.velocity) for point in points)
     peak_acceleration = max(abs(point.acceleration) for point in points)
     print(f"Scenario: {args.scenario}")
-    print(f"Duration: {points[-1].time:.3f} s")
+    print(f"Duration: {profile.duration:.3f} s")
     print(f"Peak velocity: {peak_velocity:.3f} / {parameters['max_velocity']:.3f}")
     print(f"Peak acceleration: {peak_acceleration:.3f} / {parameters['max_acceleration']:.3f}")
     print(f"Final position: {points[-1].position:.3f}")
